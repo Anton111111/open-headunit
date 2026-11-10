@@ -18,7 +18,9 @@ class NightOverlayNavigationTest {
         whenever(it.getString(R.string.nav_action_turn)).thenReturn("Turn")
         whenever(it.getString(R.string.nav_action_roundabout)).thenReturn("Roundabout")
         whenever(it.getString(R.string.night_overlay_left)).thenReturn("left")
+        whenever(it.getString(R.string.night_overlay_right)).thenReturn("right")
         whenever(it.getString(R.string.night_overlay_direction, "Turn", "left")).thenReturn("Turn left")
+        whenever(it.getString(R.string.night_overlay_direction, "Turn", "right")).thenReturn("Turn right")
         whenever(it.getString(R.string.night_overlay_exit_number, 3)).thenReturn("Exit 3")
         whenever(it.getString(R.string.night_overlay_exit_angle, 120)).thenReturn("120 deg")
     }
@@ -85,6 +87,37 @@ class NightOverlayNavigationTest {
                 ),
                 received.last()
             )
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    @Test fun newerLegacyManeuverWithoutRoadDoesNotReuseOlderStateRoad() {
+        val received = mutableListOf<NightOverlayState.Navigation?>()
+        val helper = AapNavigationHelper(context()) { received.add(it) }
+        val snapshot = AapNavigationHelper.NavigationSnapshot(
+            navigationState = AapNavigationHelper.TimedMessage(
+                NavigationStatus.NavigationState.newBuilder().addSteps(
+                    NavigationStatus.NavigationStep.newBuilder()
+                        .setRoad(NavigationStatus.NavigationRoad.newBuilder().setName("Old road"))
+                        .setManeuver(
+                            NavigationStatus.NavigationManeuver.newBuilder()
+                                .setType(NavigationStatus.NavigationManeuver.NavigationType.TURN_NORMAL_LEFT)
+                        )
+                ).build(),
+                100L
+            ),
+            nextTurnDetail = AapNavigationHelper.TimedMessage(
+                NavigationStatus.NextTurnDetail.newBuilder()
+                    .setNextTurn(NavigationStatus.NextTurnDetail.NextEvent.TURN)
+                    .setSide(NavigationStatus.NextTurnDetail.Side.RIGHT)
+                    .buildPartial(),
+                200L
+            )
+        )
+        mockConstruction(NavigationUpdateIntent::class.java).use {
+            helper.sendFullNavigationBroadcast(snapshot, 0)
+            assertNull(received.last()?.road)
+            assertEquals("Turn right", received.last()?.maneuver)
         }
     }
 

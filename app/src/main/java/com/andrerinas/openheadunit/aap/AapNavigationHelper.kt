@@ -65,6 +65,11 @@ class AapNavigationHelper(
         val laneGuidance: String?
     )
 
+    private data class ManeuverSource(
+        val state: NavigationStatus.NavigationState?,
+        val detail: NavigationStatus.NextTurnDetail?
+    )
+
     fun nowElapsedRealtimeMs(): Long = SystemClock.elapsedRealtime()
 
     @Suppress("DEPRECATION") // Single bridge: legacy nextEventType/turnSide → NavigationUpdateIntent
@@ -152,10 +157,11 @@ class AapNavigationHelper(
 
     @Suppress("DEPRECATION") // Localized use of deprecated legacy mapping until broadcast API drops NextTurnDetail fields
     private fun prepareFullNavigationMessage(snapshot: NavigationSnapshot, navEventType: Int): FullNavigationMessage {
-        val detail = snapshot.nextTurnDetail?.payload
         val turnDistance = snapshot.nextTurnDistance?.payload
-        val state = snapshot.navigationState?.payload
         val currentPosition = snapshot.currentPosition?.payload
+        val maneuverSource = selectManeuverSource(snapshot)
+        val state = maneuverSource.state
+        val maneuverDetail = maneuverSource.detail
 
         val stepDistance = currentPosition?.takeIf { it.hasStepDistance() }?.stepDistance
         val distanceMeters = stepDistance
@@ -171,7 +177,7 @@ class AapNavigationHelper(
             ?.toInt()
             ?: turnDistance?.timeToTurnSeconds?.takeIf { it >= 0 }
 
-        val road = NavigationRoadPolicy.maneuverRoad(state, detail).orEmpty()
+        val road = NavigationRoadPolicy.maneuverRoad(state, maneuverDetail).orEmpty()
         val currentRoad = NavigationRoadPolicy.currentRoad(currentPosition).orEmpty()
 
         val maneuverType = state?.stepsList?.firstOrNull()
@@ -180,10 +186,10 @@ class AapNavigationHelper(
             ?.takeIf { it.hasType() }
             ?.type
 
-        val nextEventType = detail?.takeIf { it.hasNextTurn() }?.nextTurn?.number
+        val nextEventType = maneuverDetail?.takeIf { it.hasNextTurn() }?.nextTurn?.number
             ?: (maneuverType?.let { maneuverTypeToLegacyNextEvent(it) }
                 ?: LegacyNextEvent.UNKNOWN.number)
-        val turnSide = detail
+        val turnSide = maneuverDetail
             ?.takeIf { it.hasSide() }
             ?.side
             ?.number
@@ -191,14 +197,14 @@ class AapNavigationHelper(
         val nextManeuver = state?.stepsList?.firstOrNull()?.maneuver?.type?.number
         val turnNumber = (
             state?.stepsList?.firstOrNull()?.maneuver?.roundaboutExitNumber
-                ?: detail?.takeIf { it.hasTurnNumber() }?.turnNumber
+                ?: maneuverDetail?.takeIf { it.hasTurnNumber() }?.turnNumber
             )
         val turnAngle = (
             state?.stepsList?.firstOrNull()?.maneuver?.roundaboutExitAngle
-                ?: detail?.takeIf { it.hasTurnAngle() }?.turnAngle
+                ?: maneuverDetail?.takeIf { it.hasTurnAngle() }?.turnAngle
             )
         val actionText = state?.stepsList?.firstOrNull()?.maneuver?.type?.let { maneuverTypeToAction(it) }
-            ?: detail?.takeIf { it.hasNextTurn() }?.let { nextEventToAction(it.nextTurn) }
+            ?: maneuverDetail?.takeIf { it.hasNextTurn() }?.let { nextEventToAction(it.nextTurn) }
             ?: context.getString(R.string.nav_action_unknown)
 
         val destFirst = currentPosition?.destinationDistancesList?.firstOrNull()
@@ -233,6 +239,29 @@ class AapNavigationHelper(
             estimatedArrival = estimatedArrival,
             laneGuidance = laneGuidance
         )
+    }
+
+    private fun selectManeuverSource(snapshot: NavigationSnapshot): ManeuverSource {
+        val stateMessage = snapshot.navigationState?.takeIf { message ->
+            message.payload.stepsList.firstOrNull()
+                ?.let { it.hasManeuver() && it.maneuver.hasType() } == true
+        }
+        val detailMessage = snapshot.nextTurnDetail?.takeIf { message ->
+            message.payload.let { it.hasNextTurn() && it.nextTurn != LegacyNextEvent.UNKNOWN }
+        }
+
+        return when {
+            stateMessage != null && detailMessage != null ->
+                if (detailMessage.updatedAtElapsedRealtimeMs > stateMessage.updatedAtElapsedRealtimeMs) {
+                    ManeuverSource(null, detailMessage.payload)
+                } else {
+                    ManeuverSource(stateMessage.payload, null)
+                }
+
+            stateMessage != null -> ManeuverSource(stateMessage.payload, null)
+            detailMessage != null -> ManeuverSource(null, detailMessage.payload)
+            else -> ManeuverSource(snapshot.navigationState?.payload, snapshot.nextTurnDetail?.payload)
+        }
     }
 
     private fun buildEtaSummary(
